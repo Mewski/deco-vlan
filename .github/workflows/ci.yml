@@ -15,7 +15,8 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy
-      - run: shellcheck src/deco_vlan/payload/*.sh
+      - run: uv run python tools/build_setup.py && git diff --exit-code -- setup-decos.sh
+      - run: shellcheck setup-decos.sh src/deco_vlan/payload/*.sh
       - run: uv run pytest
       - name: The built package contains the scripts for the Deco
         run: |
