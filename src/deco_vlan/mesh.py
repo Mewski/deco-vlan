@@ -91,6 +91,19 @@ class Status:
         return next((network for network in self.networks if network.name == name), None)
 
 
+def configured(state: Status, iot: int, guest: int) -> bool:
+    """Require permanent, live bridges with their radios and upstream links attached."""
+    if getattr(state, "trial", False) or not state.installed or not state.ready:
+        return False
+    for name, vid in (("iot", iot), ("guest", guest)):
+        network = state.network(name)
+        if not network or network.vlan != vid or not network.radios:
+            return False
+        if not set(network.radios).issubset(network.members):
+            return False
+    return True
+
+
 def _fields(line: str) -> dict[str, str]:
     return dict(field.split("=", 1) for field in line.split() if "=" in field)
 

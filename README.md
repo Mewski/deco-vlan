@@ -8,8 +8,48 @@ access point mode it bridges both into the same LAN as everything else and offer
 setting. With `deco-vlan` each network leaves the Decos as tagged 802.1Q frames, so your own
 router decides what those devices may reach.
 
-Nothing is flashed. The stock firmware, the Deco app and the mesh keep working. `deco-vlan` adds
-one shell script to each Deco and a line of configuration that starts it at boot.
+> [!WARNING]
+> **Use at your own risk.** This unofficial tool runs commands as root on your Decos.
+> A permanent install changes their startup configuration. You could lose network access,
+> expose devices to other networks, or need to factory-reset your Decos. Back up your
+> settings and make sure you can recover access before installing.
+>
+> This software is provided **as is**, without warranty. To the extent permitted by law,
+> the authors and contributors disclaim liability for any loss or damage arising from
+> its use. See the [license](LICENSE).
+
+`deco-vlan` leaves the stock firmware in place and installs a script that runs at boot.
+
+## One-file setup
+
+Download [setup-decos.sh](setup-decos.sh) on a computer connected to your main LAN.
+Use Bash with either uv or Python 3.10+ with venv and pip. The script includes the Deco
+software and installs Python dependencies in an isolated environment. You can run it
+without cloning this repository or signing in to your router.
+
+Enable the IoT and Guest SSIDs in the Deco app. Configure your router and switch first
+using the [network requirements](#requirements). The script changes only the Decos.
+Main stays untagged. The defaults are IoT VLAN 100 and Guest VLAN 200.
+
+```bash
+bash setup-decos.sh
+```
+
+Verify the suggested address belongs to your Deco before entering the owner's TP-Link ID.
+The script tries local Deco hostnames and, on Linux, checks the names of cached IPv4
+neighbors. If no names are available, enter the address of any one Deco. The script reads
+the mesh list from that unit and checks compatibility before asking to install.
+
+The installer skips active permanent installations with matching VLANs. If installation
+stops partway through, fix the reported issue and rerun the script. Check the IP address,
+internet access and isolation on both SSIDs after installation.
+
+Preview the changes without installing, or supply one known Deco and custom VLAN IDs.
+
+```bash
+bash setup-decos.sh --dry-run
+bash setup-decos.sh --host 192.0.2.20 --iot 70 --guest 80
+```
 
 ## Status
 
@@ -30,7 +70,7 @@ notes list [what it relies on](docs/architecture.md#what-it-relies-on).
   tagged. The main Deco always is on a cable.
 - Loop protection is switched off on those switch ports. That means spanning tree, BPDU guard
   and loop detection.
-- Your router serves those VLANs.
+- Your router serves both VLANs with DHCP, DNS (DHCP option 6), routing and firewall rules.
 - You have the TP-Link ID that owns the Decos. It is the only credential, and nothing works
   without it.
 - You have a computer on the same LAN with Python 3.10 or newer.
@@ -164,6 +204,8 @@ through the built-in Ethernet switch to the uplink port. A watcher keeps all of 
 each step on another model.
 
 ## Development
+
+Regenerate the standalone installer after package changes with `python3 tools/build_setup.py`.
 
 ```sh
 uv sync
