@@ -70,6 +70,21 @@ The password is never taken from the command line.
 Two more commands help when you look around a Deco. `deco-vlan run HOST 'command'` runs a shell
 command as root, and `deco-vlan read HOST /path` prints a file.
 
+### Trying one unit
+
+```sh
+deco-vlan trial 192.0.2.20 --iot 70
+deco-vlan trial 192.0.2.20 --stop
+```
+
+A trial runs the watcher from RAM on one unit. It changes live networking and may
+disconnect clients. Start with the main Deco so the VLAN has a path to the router.
+Other units keep their existing settings. Check which unit the test client joined.
+
+Use `status` to see the trial. Stop it with `trial HOST --stop` or reboot that unit.
+Installing permanently first stops any trial on the selected units. A trial refuses
+to replace an existing permanent installation.
+
 ### Installing
 
 Give `install` a VLAN ID for the IoT network, the guest network, or both. A network without a

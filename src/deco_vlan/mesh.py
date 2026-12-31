@@ -5,7 +5,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from typing import Any
 
@@ -15,6 +15,16 @@ from .device import Deco, DecoError
 INSTALL_DIR = "/tp_data/user_data/deco-vlan"
 STAGE_DIR = "/tmp/deco-vlan-stage"
 STATUS_FILE = "/tmp/deco-vlan.status"
+TRIAL_DIR = "/tmp/deco-vlan-trial"
+# Release only configured networks and retain the trial files on failure.
+STOP_TRIAL = (
+    f"cd {TRIAL_DIR} || exit 1; "
+    "set --; "
+    "grep -q '^IOT_VLAN=[0-9]' config && set -- iot; "
+    'grep -q "^GUEST_VLAN=[0-9]" config && set -- "$@" guest; '
+    f'[ "$#" -gt 0 ] && sh {TRIAL_DIR}/deco-vlan.sh release "$@" && '
+    f"cd / && rm -rf {TRIAL_DIR} {STATUS_FILE}"
+)
 MESH_LIST = "/tmp/sync-server/mesh_dev_list"
 
 # The watcher rewrites its status file at least every 30 s and stamps it with the unit's uptime.
@@ -52,6 +62,7 @@ class Status:
 
     installed: bool = False
     alive: bool = False
+    trial: bool = False  # runs from RAM, not installed
     state: str = ""
     version: str = ""
     uplink: str = ""
@@ -135,10 +146,11 @@ class Unit:
 
     def status(self) -> Status:
         """State of the watcher on this unit, from the file it publishes."""
-        if not self.deco.exists(f"{INSTALL_DIR}/deco-vlan.sh"):
+        trial = not self.deco.exists(f"{INSTALL_DIR}/deco-vlan.sh")
+        if trial and not self.deco.exists(f"{TRIAL_DIR}/deco-vlan.sh"):
             return Status()
         uptime = float((self.deco.read_text("/proc/uptime") or "0").split()[0])
-        return Status.parse(self.deco.read_text(STATUS_FILE) or "", uptime)
+        return replace(Status.parse(self.deco.read_text(STATUS_FILE) or "", uptime), trial=trial)
 
 
 @dataclass(frozen=True)
@@ -210,6 +222,8 @@ def install(
     _start_runners(units)
     for unit in units:
         step(f"Installing on {unit.ip}")
+        if unit.deco.exists(f"{TRIAL_DIR}/deco-vlan.sh"):
+            _run(unit, STOP_TRIAL)
         _run(unit, f"rm -rf {STAGE_DIR}; mkdir -p {STAGE_DIR}")
         for name, text in files.items():
             unit.deco.write(f"{STAGE_DIR}/{name}", text)
@@ -220,13 +234,54 @@ def install(
         unit.deco.stop_runner()
 
 
+def start_trial(unit: Unit, iot: int | None, guest: int | None, step: Step = lambda _: None) -> str:
+    """Run the watcher on one unit from RAM, so that a reboot ends it. Returns a report."""
+    if unit.deco.exists(f"{INSTALL_DIR}/deco-vlan.sh"):
+        raise DecoError(f"{unit.ip}: deco-vlan is installed here, uninstall it first")
+    step(f"Starting a command runner on {unit.ip}")
+    unit.deco.start_runner()
+    try:
+        if unit.deco.exists(f"{TRIAL_DIR}/deco-vlan.sh"):
+            _run(unit, STOP_TRIAL)
+        step(f"Starting the trial on {unit.ip}")
+        _run(unit, f"mkdir -p {TRIAL_DIR}")
+        script = resources.files("deco_vlan") / "payload" / "deco-vlan.sh"
+        config = f"IOT_VLAN={iot or ''}\nGUEST_VLAN={guest or ''}\nVERSION={__version__}\n"
+        unit.deco.write(f"{TRIAL_DIR}/deco-vlan.sh", script.read_text())
+        unit.deco.write(f"{TRIAL_DIR}/config", config)
+        _run(unit, f"sh {TRIAL_DIR}/deco-vlan.sh boot")
+        step("Waiting for the watcher")
+        _wait_ready(unit)
+        _, output = unit.deco.run(f"cat {STATUS_FILE}; logread | grep deco-vlan: | tail -n 20", 60)
+        return output
+    finally:
+        unit.deco.stop_runner()
+
+
+def stop_trial(unit: Unit, step: Step = lambda _: None) -> None:
+    """Undo a trial without a reboot."""
+    if not unit.deco.exists(f"{TRIAL_DIR}/deco-vlan.sh"):
+        raise DecoError(f"{unit.ip}: no trial is running")
+    step(f"Starting a command runner on {unit.ip}")
+    unit.deco.start_runner()
+    try:
+        step(f"Undoing the trial on {unit.ip}")
+        _run(unit, STOP_TRIAL)
+    finally:
+        unit.deco.stop_runner()
+
+
 def uninstall(units: list[Unit], step: Step = lambda _: None) -> list[Unit]:
     """Uninstall from every unit, outermost first. Returns the units it was removed from."""
     step("Starting a command runner on each unit")
     _start_runners(units)
     removed = []
     for unit in reversed(units):
-        if unit.deco.exists(f"{INSTALL_DIR}/deco-vlan.sh"):
+        if unit.deco.exists(f"{TRIAL_DIR}/deco-vlan.sh"):
+            step(f"Undoing the trial on {unit.ip}")
+            _run(unit, STOP_TRIAL)
+            removed.append(unit)
+        elif unit.deco.exists(f"{INSTALL_DIR}/deco-vlan.sh"):
             step(f"Uninstalling from {unit.ip}")
             _run(unit, f"sh {INSTALL_DIR}/deco-vlan.sh uninstall")
             removed.append(unit)
