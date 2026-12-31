@@ -13,11 +13,15 @@ one shell script to each Deco and a line of configuration that starts it at boot
 
 ## Status
 
-This is alpha software that runs on one network, the author's.
+This is alpha software. The following builds have been used on real hardware.
 
 | Model | Hardware | Firmware | Backhaul |
 |---|---|---|---|
 | Deco BE63 | V2.6 | 1.3.5 Build 26071712 | Wi-Fi over one and two hops, and a cable to a switch |
+| Deco W6000 | Unreported | 1.6.12 Build 20260513 Rel. 20500 | One wireless hop |
+
+On the W6000, IoT and guest clients obtained DHCP leases and reached the internet.
+Reboot persistence, wired satellites and guest isolation across units still need verification.
 
 The installer refuses other models and firmware unless you tell it otherwise. Other
 Qualcomm-based Decos are built the same way and may need little or no change. The architecture

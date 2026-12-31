@@ -28,6 +28,7 @@ STATUS=/tmp/deco-vlan.status
 WORK_MODE=/tmp/work_mode
 ROUTER=/proc/hyfi_filter/gw_mac
 LAN=br-lan
+CHAIN=deco_vlan_guest
 NETWORKS='iot guest'
 
 # The configuration: a VLAN ID per network, empty for a network that is left alone.
@@ -38,6 +39,8 @@ IOT_VLAN='' GUEST_VLAN='' VERSION=unknown
 # What the watcher knows about the unit, looked up now and then.
 TICK=0 ROLE='' MODE='' CABLE='' LAST=''
 IOT_RADIOS='' GUEST_RADIOS='' GUEST_ISOLATE=1
+# State of the ebtables chain for guests: empty, "ready", or what it was last filled with.
+WALL='' WALL_FAILED=''
 
 # The links to the rest of the mesh. A link is a backhaul radio, e.g. "ath23", or an Ethernet
 # port, e.g. "eth0.1". The stock firmware gives every Ethernet port its own VLAN towards the CPU,
@@ -87,12 +90,14 @@ use() {
 }
 
 # The backhaul radios as the mesh software sees them, one "<radio> <type> <broadcast>" per radio.
+# Some firmware has a column with the band before the type, so the type is found by its value.
 backhaul() {
     hyctl show 2>/dev/null | awk '{
         for (i = 1; i <= NF; i++) if ($i ~ /^(ath|eth)[0-9]+\.[0-9]+$/) {
             link = $i
             if (link ~ /^ath/) sub(/\.[0-9]+$/, "", link)
-            print link, $(i + 2), $(i + 4)
+            for (t = i + 1; t <= i + 2; t++)
+                if ($t == "relay" || $t == "norelay") { print link, $t, $(t + 2); break }
         }
     }'
 }
@@ -236,6 +241,65 @@ move() {
     log "moved $radio to $to"
 }
 
+# Ports of a VLAN in a switch that is driven with swconfig, e.g. "0 6t".
+sw_ports() {
+    # The echo trims the output.
+    # shellcheck disable=SC2046,SC2005
+    echo $(swconfig dev "$1" vlan "$2" get ports 2>/dev/null)
+}
+
+# The swconfig switch that has a VLAN, e.g. "switch1".
+sw_with() {
+    local dev
+    for dev in $(swconfig list 2>/dev/null | sed -n 's/^Found: \([^ ]*\) .*/\1/p'); do
+        [ -n "$(sw_ports "$dev" "$1")" ] && {
+            echo "$dev"
+            return 0
+        }
+    done
+    return 1
+}
+
+# switch_vlan for a switch that is driven with swconfig, such as the Realtek one in the W6000.
+swconfig_vlan() {
+    local dev have want='' port pvids='' pair
+    case $1 in
+        eth*)
+            dev=$(sw_with "${1#*.}") || return 1
+            for port in $(sw_ports "$dev" "${1#*.}"); do want="$want ${port%t}t"; done
+            want=${want# }
+            ;;
+        *) dev=$(sw_with "$VID") || return 0 ;;
+    esac
+    have=$(sw_ports "$dev" "$VID")
+    [ "$have" = "$want" ] && return 0
+    # A VLAN with an untagged port is one of the firmware's own.
+    for port in $have; do
+        case $port in *t) ;; *)
+            log "switch: VLAN $VID is used by the firmware, choose another"
+            return 1
+            ;;
+        esac
+    done
+    # Some drivers change the VLAN for untagged frames along with the members. The LAN
+    # depends on it, so it is put back.
+    for port in $want; do
+        port=${port%t}
+        pvids="$pvids $port:$(swconfig dev "$dev" port "$port" get pvid 2>/dev/null)"
+    done
+    swconfig dev "$dev" vlan "$VID" set ports "$want" >/dev/null 2>&1
+    for pair in $pvids; do
+        port=${pair%%:*}
+        [ -z "${pair#*:}" ] || [ "$(swconfig dev "$dev" port "$port" get pvid)" = "${pair#*:}" ] ||
+            swconfig dev "$dev" port "$port" set pvid "${pair#*:}" >/dev/null 2>&1
+    done
+    if [ "$(sw_ports "$dev" "$VID")" != "$want" ]; then
+        log "switch: $dev did not accept VLAN $VID on ports '$want'"
+        return 1
+    fi
+    log "switch: VLAN $VID on $dev has ports '$want'"
+}
+
 # Let the VLAN through the Ethernet switch for the uplink. The switch drops tagged frames whose
 # VLAN it does not know. With the uplink on an Ethernet port, the VLAN gets the two members
 # that port's own VLAN has, the port and the CPU, both tagged. With the uplink on a radio the
@@ -243,6 +307,11 @@ move() {
 switch_vlan() {
     local table tagged untagged have want=''
     table=$(ssdk_sh vlan entry show 2>/dev/null)
+    case $table in *'[vid]:'*) ;; *)
+        swconfig_vlan "$1"
+        return
+        ;;
+    esac
     case $1 in
         eth*)
             tagged=$(echo "$table" | switch_members "${1#*.}" tagged)
@@ -313,6 +382,66 @@ guard() {
     log "$BR hears only the router, $mac, through $up"
 }
 
+# Kernels before 4.18 have no isolation flag. There a chain of ebtables rules does the work of
+# both isolate() and guard(). True if this is such a kernel.
+legacy() {
+    local path
+    for path in "/sys/class/net/$LAN/brif"/*; do
+        [ -e "$path/port_no" ] && [ ! -e "$path/isolated" ] && return 0
+    done
+    return 1
+}
+
+# Put the chain in place. It drops everything until wall() lets the uplink through.
+wall_up() {
+    if ! ebtables -L FORWARD 2>/dev/null | grep -q -e "-j $CHAIN" ||
+        ! ebtables -L $CHAIN 2>/dev/null | grep -q 'policy: DROP'; then
+        WALL=''
+        insmod ebtables >/dev/null 2>&1
+        insmod ebtable_filter >/dev/null 2>&1
+        ebtables -D FORWARD --logical-in "$BR" -j $CHAIN 2>/dev/null
+        ebtables -N $CHAIN 2>/dev/null
+        if ! ebtables -P $CHAIN DROP 2>/dev/null ||
+            ! ebtables -I FORWARD --logical-in "$BR" -j $CHAIN 2>/dev/null; then
+            [ -n "$WALL_FAILED" ] || log "cannot keep guests apart, leaving them in $LAN"
+            WALL_FAILED=1
+            return 1
+        fi
+    fi
+    WALL_FAILED=''
+    WALL=${WALL:-ready}
+}
+
+# Let guests exchange frames with the uplink only, and hear only the router through it once
+# the router has been heard there. See guard().
+wall() {
+    local up=$1 mac key no
+    mac=$(tr 'A-F' 'a-f' 2>/dev/null <$ROUTER)
+    key="$up $mac"
+    if [ "$WALL" != "$key" ]; then
+        no=$(($(cat "/sys/class/net/$up/brport/port_no")))
+        [ -n "$mac" ] && brctl showmacs "$BR" |
+            awk -v n="$no" -v m="$mac" '$1 == n && $2 == m { heard = 1 } END { exit !heard }' ||
+            mac='' key="$up "
+    fi
+    [ "$WALL" = "$key" ] && ebtables -L $CHAIN 2>/dev/null | grep -q 'entries: 2,' && return 0
+    WALL=ready
+    ebtables -F $CHAIN || return 1
+    ebtables -A $CHAIN -o "$up" -j ACCEPT || return 1
+    # shellcheck disable=SC2086
+    ebtables -A $CHAIN -i "$up" ${mac:+-s $mac} -j ACCEPT || return 1
+    WALL=$key
+    log "$BR hears ${mac:-everything} through $up"
+}
+
+wall_down() {
+    WALL=''
+    ebtables -L $CHAIN >/dev/null 2>&1 || return 0
+    ebtables -D FORWARD --logical-in "$BR" -j $CHAIN 2>/dev/null
+    ebtables -F $CHAIN
+    ebtables -X $CHAIN
+}
+
 # Undo everything for one network. Its radios go back into the LAN bridge.
 release() {
     local radio path port
@@ -326,6 +455,7 @@ release() {
                 *) brctl delif "$BR" "$port" ;;
             esac
         done
+        [ "$BR" = br-guest ] && legacy && wall_down
         ifconfig "$BR" down
         brctl delbr "$BR"
         log "removed $BR"
@@ -337,7 +467,7 @@ release() {
 
 # One pass: bring the unit to the wanted state. Cheap when nothing has changed.
 ensure() {
-    local network radio link want look=0 last=$uplink
+    local network radio link want walled look=0 last=$uplink
     TICK=$((TICK + 1))
     # Every 30 s, and every second while the unit is still starting.
     if [ -z "$ROLE" ] || [ -z "$IOT_RADIOS$GUEST_RADIOS" ] || [ $((TICK % 30)) = 1 ]; then
@@ -365,6 +495,19 @@ ensure() {
             exists "$BR" && release
             continue
         fi
+        walled=0
+        if [ "$BR" = br-guest ] && legacy; then
+            if [ "$ISOLATE" = 1 ]; then
+                walled=1
+                # Without the chain guests are better off in the LAN, behind the stock filter.
+                if { [ $look = 1 ] || [ -z "$WALL" ]; } && ! wall_up; then
+                    exists "$BR" && release
+                    continue
+                fi
+            elif [ $look = 1 ]; then
+                wall_down
+            fi
+        fi
         bridge_up || continue
         # Isolation first: the radios leave the LAN even while there is no path upstream.
         for radio in $RADIOS; do move "$radio" $LAN "$BR"; done
@@ -379,7 +522,13 @@ ensure() {
         fi
         for link in $children; do attach "$link"; done
         isolate "${uplink:+${uplink%.*}.$VID}"
-        [ $look = 1 ] && [ -n "$uplink" ] && guard "${uplink%.*}.$VID"
+        if [ $look = 1 ] && [ -n "$uplink" ]; then
+            if [ $walled = 1 ]; then
+                wall "${uplink%.*}.$VID"
+            elif ! legacy; then
+                guard "${uplink%.*}.$VID"
+            fi
+        fi
     done
     report "${ROLE:+active}"
 }

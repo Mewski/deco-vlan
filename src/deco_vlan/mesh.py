@@ -22,7 +22,10 @@ MESH_LIST = "/tmp/sync-server/mesh_dev_list"
 STALE = 45
 
 # (model, hardware version) -> firmware versions this has been run on.
-TESTED = {("BE63", "2"): ["1.3.5 Build 26071712 Rel. 18941"]}
+TESTED = {
+    ("BE63", "2"): ["1.3.5 Build 26071712 Rel. 18941"],
+    ("W6000", "?"): ["1.6.12 Build 20260513 Rel. 20500"],
+}
 
 Connect = Callable[[str], Deco]
 Step = Callable[[str], None]
