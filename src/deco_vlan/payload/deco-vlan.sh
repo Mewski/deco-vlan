@@ -330,7 +330,7 @@ release() {
         brctl delbr "$BR"
         log "removed $BR"
     fi
-    [ -n "$VID" ] && switch_vlan ''
+    [ -z "$VID" ] || switch_vlan ''
 }
 
 # ------------------------------------------------------------------------ the watcher

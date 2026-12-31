@@ -199,3 +199,16 @@ def test_vlan_ids_are_read_from_a_configuration_file(run, tmp_path):
     (tmp_path / "config").write_text("IOT_VLAN=70\nGUEST_VLAN=\nVERSION=1\n")
     code = f'echo "[$(configured {tmp_path}/config iot)][$(configured {tmp_path}/config guest)]"'
     assert run(code) == "[70][]"
+
+
+def test_release_without_guest_vlan(run):
+    # The fixture checks the exit code of the last command, release_networks.
+    code = """
+        stop() { :; }
+        refresh() { :; }
+        exists() { return 1; }
+        switch_vlan() { echo "$VID"; }
+        IOT_VLAN=70
+        release_networks
+    """
+    assert run(code) == "70"
