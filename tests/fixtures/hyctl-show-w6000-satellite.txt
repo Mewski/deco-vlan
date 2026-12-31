@@ -1,0 +1,10 @@
+br_name	br_mode	fw_mode	tcp_sp	follow_re	interfaces	type	grp_num	bcast	compat_type	class	path
+br-lan   	GRPREL	APS	disable	enable   	ath03.1  	norelay	0	disable	1		0	1
+							ath13.1  	norelay	0	enable	1		0	1
+							ath02.1  	relay	1	disable	0		0	1
+							ath12.1  	relay	1	enable	0		0	1
+							ath1     	relay	1	enable	255		0	0
+							ath01    	relay	1	enable	255		1	0
+							ath0     	relay	1	enable	255		0	0
+							eth1.2   	relay	1	enable	2		0	1
+							eth1.3   	relay	1	enable	3		0	1

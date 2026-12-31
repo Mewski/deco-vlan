@@ -316,6 +316,27 @@ first by the installation that built it, so its devices ask for new addresses.
 Uninstall removes the section, saves, and deletes the directory. A factory reset does the same
 by wiping the saved settings. A firmware update may or may not keep them.
 
+## Differences on the W6000
+
+A Deco W6000 (Qualcomm IPQ5018, kernel 4.4.60) with firmware 1.6.12 works the same way, with
+three differences. The script detects each one by itself and does not look at the model.
+
+- `hyctl show` has no `iftype` column. The script finds the type by its value, `relay` or
+  `norelay`, and the broadcast flag two columns after it.
+- The Ethernet ports hang off a Realtek RTL8367SC, which `ssdk_sh` does not drive. When
+  `ssdk_sh vlan entry show` prints no table, the script uses `swconfig`. It finds the switch that
+  has the VLAN of the uplink port, gives the new VLAN the same ports, all tagged, and reads the
+  result back. A VLAN that has an untagged port belongs to the firmware and is left alone.
+- The kernel has no `isolated` flag. The script loads `ebtable_filter`, which the firmware ships,
+  and sends all frames forwarded in `br-guest` through a chain of its own, `deco_vlan_guest`. The
+  chain drops everything except frames to the uplink and frames from it, and once the router has
+  been heard there, only the router's. This replaces the `tc` filter too. If the chain cannot be
+  set up, the guest radios stay in `br-lan`, behind the stock filter.
+
+The tests use captured interface listings and stand-ins for the switch and `ebtables`.
+On real units, clients on both SSIDs reached the router on their assigned VLANs.
+The fallback rules still need an end-to-end test between guests on different units.
+
 ## What it relies on
 
 For anyone trying another model or firmware, these are the assumptions, in the order in which
