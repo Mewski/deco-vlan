@@ -156,15 +156,38 @@ def install(  # noqa: PLR0913, PLR0917, one parameter per command line option
 
     A network that is given no VLAN ID stays in, or returns to, the LAN.
     """
-    if iot is None and guest is None:
-        fail("give at least one of --iot and --guest")
-    if iot == guest:
-        fail("the two networks need different VLAN IDs")
+    check_ids(iot, guest)
     units = discover(ctx, host, only)
     check(units, force)
     with progress() as step:
         mesh.install(units, iot, guest, step)
     show(units)
+
+
+@app.command()
+def trial(  # noqa: PLR0913, PLR0917, one parameter per command line option
+    ctx: typer.Context,
+    host: OneHost,
+    iot: Annotated[int | None, vlan("IoT")] = None,
+    guest: Annotated[int | None, vlan("guest")] = None,
+    force: Force = False,
+    stop: Annotated[bool, typer.Option("--stop", help="Undo a running trial.")] = False,
+) -> None:
+    """Try the VLANs on one unit without installing. A reboot of the unit ends the trial."""
+    if not stop:
+        check_ids(iot, guest)
+    units = discover(ctx, host, [host])
+    if not units:
+        fail(f"{host} is not in the mesh device list")
+    if stop:
+        with progress() as step:
+            mesh.stop_trial(units[0], step)
+        out.print(f"{host}  trial undone")
+        return
+    check(units, force)
+    with progress() as step:
+        report = mesh.start_trial(units[0], iot, guest, step)
+    out.print(escape(report))
 
 
 @app.command()
@@ -236,6 +259,13 @@ def discover(ctx: typer.Context, host: str, only: list[str] | None) -> list[Unit
         return mesh.discover(host, connect, only or ())
 
 
+def check_ids(iot: int | None, guest: int | None) -> None:
+    if iot is None and guest is None:
+        fail("give at least one of --iot and --guest")
+    if iot == guest:
+        fail("the two networks need different VLAN IDs")
+
+
 def check(units: list[Unit], force: bool) -> None:
     """Report what speaks against installing, and stop unless it may be overridden."""
     problems = mesh.problems(units)
@@ -303,6 +333,8 @@ def watcher(state: Status) -> str:
         return "[dim]not installed[/]"
     if not state.alive:
         return "[red]not running[/]"
+    if state.trial:
+        return f"[cyan]trial, {escape(state.state)}[/]"
     text = f"[green]{state.state}[/]" if state.state == "active" else f"[yellow]{state.state}[/]"
     if state.version != __version__:
         text += f" [yellow](version {escape(state.version)})[/]"
